@@ -58,8 +58,10 @@ bool nrf_start(NRF24_MODE mode) {
         // CC1101 shares SPI with SDCard (Cardputer and CYDs)
 
         NRFSPI = &sdcardSPI;
-    } else if (bruceConfigPins.NRF24_bus.mosi == bruceConfigPins.CC1101_bus.mosi &&
-               bruceConfigPins.NRF24_bus.mosi != bruceConfigPins.SDCARD_bus.mosi) {
+    } else if (
+        bruceConfigPins.NRF24_bus.mosi == bruceConfigPins.CC1101_bus.mosi &&
+        bruceConfigPins.NRF24_bus.mosi != bruceConfigPins.SDCARD_bus.mosi
+    ) {
         // Smoochie board shares CC1101 and NRF24 SPI bus with different CS pins at
         // the same time, different from StickCs that uses the same Bus, but one at a
         // time (same CS Pin)
@@ -72,17 +74,54 @@ bool nrf_start(NRF24_MODE mode) {
         (int8_t)bruceConfigPins.NRF24_bus.miso,
         (int8_t)bruceConfigPins.NRF24_bus.mosi
     );
-    delay(10);
 
-    if (NRFradio.begin(
-            NRFSPI,
-            rf24_gpio_pin_t(bruceConfigPins.NRF24_bus.io0),
-            rf24_gpio_pin_t(bruceConfigPins.NRF24_bus.cs)
-        )) {
-        result = true;
-    } else {
-        return false;
+    // У тебя TFT, SD, CC1101 и NRF24 сидят на одной SPI-шине.
+    // Перед стартом NRF24 принудительно отпускаем остальные CS.
+#ifdef TFT_CS
+    pinMode(TFT_CS, OUTPUT);
+    digitalWrite(TFT_CS, HIGH);
+#endif
+
+#ifdef SDCARD_CS
+    pinMode(SDCARD_CS, OUTPUT);
+    digitalWrite(SDCARD_CS, HIGH);
+#endif
+
+#ifdef CC1101_SS_PIN
+    pinMode(CC1101_SS_PIN, OUTPUT);
+    digitalWrite(CC1101_SS_PIN, HIGH);
+#endif
+
+    pinMode(bruceConfigPins.NRF24_bus.cs, OUTPUT);
+    digitalWrite(bruceConfigPins.NRF24_bus.cs, HIGH);
+
+    pinMode(bruceConfigPins.NRF24_bus.io0, OUTPUT);
+    digitalWrite(bruceConfigPins.NRF24_bus.io0, LOW);
+
+    // NRF24L01+PA+LNA иногда не успевает стартовать сразу после питания
+    delay(250);
+
+    // Пробуем инициализировать несколько раз
+    for (uint8_t attempt = 0; attempt < 5; attempt++) {
+        digitalWrite(bruceConfigPins.NRF24_bus.cs, HIGH);
+        digitalWrite(bruceConfigPins.NRF24_bus.io0, LOW);
+
+        delay(100);
+
+        if (NRFradio.begin(
+                NRFSPI,
+                rf24_gpio_pin_t(bruceConfigPins.NRF24_bus.io0),
+                rf24_gpio_pin_t(bruceConfigPins.NRF24_bus.cs)
+            )) {
+            result = true;
+            break;
+        }
+
+        delay(200);
     }
+
+    if (!result) { return false; }
+
     return result;
 }
 

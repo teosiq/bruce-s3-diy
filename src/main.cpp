@@ -246,7 +246,7 @@ void boot_screen() {
  **  Draw boot screen
  *********************************************************************/
 void boot_screen_anim() {
-    boot_screen();
+    tft.fillScreen(bruceConfig.bgColor);
     int i = millis();
     // checks for boot.jpg in SD and LittleFS for customization
     int boot_img = 0;
@@ -262,7 +262,7 @@ void boot_screen_anim() {
     tft.drawPixel(0, 0, 0);       // Forces back communication with TFT, to avoid ghosting
                                   // Start image loop
     while (millis() < i + 7000) { // boot image lasts for 5 secs
-        if ((millis() - i > 2000) && !drawn) {
+        if ((millis() - i > 100) && !drawn) {
             tft.fillRect(0, 45, tftWidth, tftHeight - 45, bruceConfig.bgColor);
             if (boot_img > 0 && !drawn) {
                 tft.fillScreen(bruceConfig.bgColor);

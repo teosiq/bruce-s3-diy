@@ -49,7 +49,29 @@ void _setup_gpio() {
 ** Location: main.cpp
 ** Description: second stage gpio setup
 ***************************************************************************************/
-void _post_setup_gpio() {}
+void _post_setup_gpio() {
+    // После инициализации дисплея и SD ещё раз принудительно
+    // отпускаем все устройства на общей SPI-шине.
+
+    pinMode(CC1101_SS_PIN, OUTPUT);
+    pinMode(NRF24_SS_PIN, OUTPUT);
+    pinMode(TFT_CS, OUTPUT);
+    pinMode(SDCARD_CS, OUTPUT);
+    pinMode(SS, OUTPUT);
+    pinMode(NRF24_CE_PIN, OUTPUT);
+
+    digitalWrite(CC1101_SS_PIN, HIGH);
+    digitalWrite(NRF24_SS_PIN, HIGH);
+    digitalWrite(TFT_CS, HIGH);
+    digitalWrite(SDCARD_CS, HIGH);
+    digitalWrite(SS, HIGH);
+
+    // NRF24 CE должен стартовать LOW
+    digitalWrite(NRF24_CE_PIN, LOW);
+
+    // NRF24L01+PA+LNA иногда не успевает нормально стартовать сразу после питания
+    delay(200);
+}
 
 /***************************************************************************************
 ** Function name: getBattery()
@@ -90,56 +112,151 @@ void _setBrightness(uint8_t brightval) {
 ** PRESS short -> SelPress
 ** PRESS long  -> EscPress
 **********************************************************************/
+
 void InputHandler(void) {
-    static unsigned long tm = 0;
+    // Настройки под механический 5-позиционный джойстик
+    // DEBOUNCE_MS убирает дребезг контактов
+    // NAV_COOLDOWN_MS не даёт одному нажатию сработать два раза
+    // SEL_LONG_MS — удержание центральной кнопки для Back/Esc
+    static const uint16_t DEBOUNCE_MS = 45;
+    static const uint16_t NAV_COOLDOWN_MS = 280;
+    static const uint16_t SEL_LONG_MS = 700;
 
-    if (millis() - tm < 120 && !LongPress) return;
+    static bool lastRawUp = false;
+    static bool lastRawDown = false;
+    static bool lastRawLeft = false;
+    static bool lastRawRight = false;
+    static bool lastRawSel = false;
 
-    bool up    = (digitalRead(UP_BTN)  == BTN_ACT);
-    bool down  = (digitalRead(DW_BTN)  == BTN_ACT);
-    bool left  = (digitalRead(L_BTN)   == BTN_ACT);
-    bool right = (digitalRead(R_BTN)   == BTN_ACT);
-    bool sel   = (digitalRead(SEL_BTN) == BTN_ACT);
+    static bool stableUp = false;
+    static bool stableDown = false;
+    static bool stableLeft = false;
+    static bool stableRight = false;
+    static bool stableSel = false;
 
-    if (up || down || left || right || sel) {
-        tm = millis();
-        if (!wakeUpScreen()) AnyKeyPress = true;
-        else return;
-    }
+    static bool prevUp = false;
+    static bool prevDown = false;
+    static bool prevLeft = false;
+    static bool prevRight = false;
 
-    if (left)  PrevPress = true;
-    if (right) NextPress = true;
+    static unsigned long changedUpAt = 0;
+    static unsigned long changedDownAt = 0;
+    static unsigned long changedLeftAt = 0;
+    static unsigned long changedRightAt = 0;
+    static unsigned long changedSelAt = 0;
 
-    if (up) {
-        UpPress = true;
-        PrevPagePress = true;
-    }
-
-    if (down) {
-        DownPress = true;
-        NextPagePress = true;
-    }
+    static unsigned long lastNavEventAt = 0;
 
     unsigned long now = millis();
 
-    // Short press on center = Select
-    // Long press on center = Esc/Back
-    if (sel) {
+    bool rawUp = (digitalRead(UP_BTN) == BTN_ACT);
+    bool rawDown = (digitalRead(DW_BTN) == BTN_ACT);
+    bool rawLeft = (digitalRead(L_BTN) == BTN_ACT);
+    bool rawRight = (digitalRead(R_BTN) == BTN_ACT);
+    bool rawSel = (digitalRead(SEL_BTN) == BTN_ACT);
+
+    // Debounce UP
+    if (rawUp != lastRawUp) {
+        lastRawUp = rawUp;
+        changedUpAt = now;
+    }
+    if (now - changedUpAt >= DEBOUNCE_MS) { stableUp = rawUp; }
+
+    // Debounce DOWN
+    if (rawDown != lastRawDown) {
+        lastRawDown = rawDown;
+        changedDownAt = now;
+    }
+    if (now - changedDownAt >= DEBOUNCE_MS) { stableDown = rawDown; }
+
+    // Debounce LEFT
+    if (rawLeft != lastRawLeft) {
+        lastRawLeft = rawLeft;
+        changedLeftAt = now;
+    }
+    if (now - changedLeftAt >= DEBOUNCE_MS) { stableLeft = rawLeft; }
+
+    // Debounce RIGHT
+    if (rawRight != lastRawRight) {
+        lastRawRight = rawRight;
+        changedRightAt = now;
+    }
+    if (now - changedRightAt >= DEBOUNCE_MS) { stableRight = rawRight; }
+
+    // Debounce CENTER / SELECT
+    if (rawSel != lastRawSel) {
+        lastRawSel = rawSel;
+        changedSelAt = now;
+    }
+    if (now - changedSelAt >= DEBOUNCE_MS) { stableSel = rawSel; }
+
+    uint8_t navCount =
+        (stableUp ? 1 : 0) + (stableDown ? 1 : 0) + (stableLeft ? 1 : 0) + (stableRight ? 1 : 0);
+
+    bool anyKey = stableUp || stableDown || stableLeft || stableRight || stableSel;
+
+    if (anyKey) {
+        // Если экран спал/приглушён — первое нажатие только будит экран,
+        // но не двигает меню.
+        if (wakeUpScreen()) {
+            prevUp = stableUp;
+            prevDown = stableDown;
+            prevLeft = stableLeft;
+            prevRight = stableRight;
+            return;
+        }
+
+        AnyKeyPress = true;
+    }
+
+    // Навигация: только одно событие на одно физическое нажатие.
+    // Если джойстик на мгновение нажал 2 направления сразу — игнорируем,
+    // чтобы не было двойного пролистывания.
+    if (navCount == 1 && (now - lastNavEventAt >= NAV_COOLDOWN_MS)) {
+        if (stableLeft && !prevLeft) {
+            PrevPress = true;
+            lastNavEventAt = now;
+        } else if (stableRight && !prevRight) {
+            NextPress = true;
+            lastNavEventAt = now;
+        } else if (stableUp && !prevUp) {
+            UpPress = true;
+            PrevPagePress = true;
+            lastNavEventAt = now;
+        } else if (stableDown && !prevDown) {
+            DownPress = true;
+            NextPagePress = true;
+            lastNavEventAt = now;
+        }
+    }
+
+    // Обновляем предыдущее состояние только когда нет "диагонали".
+    // Это помогает, если механика джойстика кратко замыкает два направления.
+    if (navCount <= 1) {
+        prevUp = stableUp;
+        prevDown = stableDown;
+        prevLeft = stableLeft;
+        prevRight = stableRight;
+    }
+
+    // Центральная кнопка:
+    // короткое нажатие = Select
+    // удержание = Esc / Back
+    if (stableSel) {
         if (!selWasPressed) {
             selWasPressed = true;
             selLongPressSent = false;
             selPressedAt = now;
         } else {
-            if (!selLongPressSent && (now - selPressedAt >= 700)) {
+            if (!selLongPressSent && (now - selPressedAt >= SEL_LONG_MS)) {
                 EscPress = true;
                 selLongPressSent = true;
             }
         }
     } else {
         if (selWasPressed) {
-            if (!selLongPressSent && (now - selPressedAt < 700)) {
-                SelPress = true;
-            }
+            if (!selLongPressSent && (now - selPressedAt < SEL_LONG_MS)) { SelPress = true; }
+
             selWasPressed = false;
             selLongPressSent = false;
         }
